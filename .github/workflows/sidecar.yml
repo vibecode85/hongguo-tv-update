@@ -25,10 +25,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      # The sidecar exists to carry the *signing generation* of the official
-      # client. Upstream's desktop UI releases do not change it, so rebuild only
-      # when the generation actually moves: the upstream signing/api/material
-      # trees, or our own sidecar source. Desktop-only commits are ignored.
+      # The sidecar exists to carry the *signing generation* and the account
+      # protocol of the official client. Upstream's desktop UI releases do not
+      # change either, so rebuild only when the generation actually moves: the
+      # upstream signer / metasec / login / register material, or our own
+      # sidecar source. Unrelated api work (library, player, danmaku…) is ignored.
       - name: Detect signing-generation change
         id: up
         env:
@@ -39,7 +40,19 @@ jobs:
           import hashlib, json, os, pathlib, urllib.request
 
           upstream = "https://api.github.com/repos/it00021hot/hongguo-desktop"
-          paths = ("crates/hongguo-signer", "crates/hongguo-api", "assets/metasec")
+          # Only the signing generation and the account/device protocol the
+          # sidecar actually implements. Hashing the whole hongguo-api crate made
+          # every library/player/danmaku commit rebuild the sidecar (13/14/15 on
+          # 2026-11-28..30 came from such commits while signer/metasec/login/
+          # register/assets had not changed at all).
+          paths = (
+              "crates/hongguo-signer",
+              "crates/hongguo-api/src/metasec",
+              "crates/hongguo-api/src/metasec.rs",
+              "crates/hongguo-api/src/login",
+              "crates/hongguo-api/src/register",
+              "assets/metasec",
+          )
           headers = {
               "Authorization": "Bearer " + os.environ["GH_TOKEN"],
               "Accept": "application/vnd.github+json",
