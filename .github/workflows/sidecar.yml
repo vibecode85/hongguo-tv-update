@@ -40,17 +40,28 @@ jobs:
           import hashlib, json, os, pathlib, urllib.request
 
           upstream = "https://api.github.com/repos/it00021hot/hongguo-desktop"
-          # Only the signing generation and the account/device protocol the
-          # sidecar actually implements. Hashing the whole hongguo-api crate made
-          # every library/player/danmaku commit rebuild the sidecar (13/14/15 on
-          # 2026-11-28..30 came from such commits while signer/metasec/login/
-          # register/assets had not changed at all).
+          # Only what the sidecar actually uses (sidecar/src/main.rs):
+          #   - signing:        signer, api::metasec(.rs), assets/metasec
+          #   - account/device: api::login, api::register
+          #   - playback model: api::play_url, play_strategy, stream_pick,
+          #                     resolution_policy, params
+          # Everything else in hongguo-api (library/history/interact/calendar,
+          # and the detail/danmaku/rank passthroughs, which have Go fallbacks)
+          # does not trigger a build: rebuild those on demand with
+          # workflow_dispatch force=true when a sidecar-served feature breaks.
+          # Hashing the whole crate rebuilt on library/player commits
+          # (build 14 on 11-29 was only interact/history/client changes).
           paths = (
               "crates/hongguo-signer",
-              "crates/hongguo-api/src/metasec",
               "crates/hongguo-api/src/metasec.rs",
+              "crates/hongguo-api/src/metasec",
               "crates/hongguo-api/src/login",
               "crates/hongguo-api/src/register",
+              "crates/hongguo-api/src/play_url.rs",
+              "crates/hongguo-api/src/play_strategy.rs",
+              "crates/hongguo-api/src/stream_pick",
+              "crates/hongguo-api/src/resolution_policy",
+              "crates/hongguo-api/src/params.rs",
               "assets/metasec",
           )
           headers = {
@@ -152,3 +163,26 @@ jobs:
           git add sidecar.json sidecar/upstream.txt
           git commit -m "sidecar: auto build $V (generation ${{ steps.up.outputs.gen }})" || true
           git push
+
+      # Old builds are never downloaded again: sidecar.json always points at the
+      # newest assets. Keep exactly one release (+tag) so `gh release list` max+1
+      # still yields a monotonic version, and drop orphan tags from older runs.
+      - name: Keep only the newest build
+        if: steps.up.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -e
+          KEEP=$(gh release list --limit 200 --json createdAt,tagName \
+            --jq 'sort_by(.createdAt) | map(.tagName) | map(select(startswith("sidecar-"))) | last // ""')
+          [ -n "$KEEP" ] || exit 0
+          echo "keeping $KEEP"
+          gh release list --limit 200 --json tagName \
+            --jq '.[] | select(.tagName | startswith("sidecar-")) | .tagName' | while read -r tag; do
+            [ "$tag" = "$KEEP" ] && continue
+            gh release delete "$tag" --yes --cleanup-tag || true
+          done
+          for tag in $(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/sidecar-" --jq '.[].ref' | sed 's#refs/tags/##'); do
+            [ "$tag" = "$KEEP" ] && continue
+            gh api -X DELETE "repos/$GITHUB_REPOSITORY/git/refs/tags/$tag" >/dev/null 2>&1 || true
+          done
