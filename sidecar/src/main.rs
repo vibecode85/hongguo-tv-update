@@ -65,6 +65,22 @@ fn comment_json(item: &hongguo_api::danmaku::CommentItem) -> Value {
     })
 }
 
+/// lvguo returns `{"code":0,"data":{vid:node}}` where node.video_model is the
+/// JSON string the Go core's own parser expects. Hand back that inner object so
+/// video_list / encrypt_info.spade_a / fallback_api land where it looks for them.
+fn lvguo_video_model(raw: &Value, vid: &str) -> Option<Value> {
+    let data = raw.get("data")?;
+    let node = match data.get(vid) {
+        Some(node) => node,
+        None => data,
+    };
+    match node.get("video_model") {
+        Some(Value::String(text)) => serde_json::from_str(text).ok(),
+        Some(inner @ Value::Object(_)) => Some(inner.clone()),
+        _ => Some(node.clone()),
+    }
+}
+
 fn reply_json(item: &hongguo_api::danmaku::ReplyItem) -> Value {
     json!({
         "id": item.reply_id,
@@ -84,11 +100,14 @@ async fn main() {
     // calls block_on, so it must run on a blocking thread, never inside the
     // tokio runtime of this process.
     let lvguo = {
+        // The app user cannot write /data/local/tmp on Android, so default the
+        // lvguo data dir next to this binary (inside the app's files dir).
         let data_dir = std::env::var("HONGGUO_SIDECAR_DATA").unwrap_or_else(|_| {
-            std::env::temp_dir()
-                .join("hongguo-sidecar")
-                .to_string_lossy()
-                .into_owned()
+            std::env::current_exe()
+                .ok()
+                .and_then(|exe| exe.parent().map(|dir| dir.join("lvguo")))
+                .map(|dir| dir.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "/data/local/tmp/hongguo-sidecar".to_string())
         });
         tokio::task::spawn_blocking(move || {
             let _ = std::fs::create_dir_all(&data_dir);
@@ -484,10 +503,15 @@ async fn main() {
             None => Err("lvguo core is not initialised".to_string()),
         };
         match outcome {
-            Ok(model) => {
-                let payload = json!({"ok": true, "model": model.to_string()});
-                let _ = writeln!(out, "{payload}");
-            }
+            Ok(raw) => match lvguo_video_model(&raw, &vid) {
+                Some(model) => {
+                    let payload = json!({"ok": true, "model": model.to_string()});
+                    let _ = writeln!(out, "{payload}");
+                }
+                None => {
+                    let _ = writeln!(out, "{}", json!({"ok": false, "error": "play: model missing"}));
+                }
+            },
             Err(e) => {
                 let _ = writeln!(out, "{}", json!({"ok": false, "error": format!("play: {e}")}));
             }
