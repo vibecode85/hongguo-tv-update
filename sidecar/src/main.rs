@@ -79,6 +79,35 @@ fn reply_json(item: &hongguo_api::danmaku::ReplyItem) -> Value {
 
 #[tokio::main]
 async fn main() {
+    // Play signing moved to X-Argus/X-Ladon; lvguo-core has a working
+    // implementation. Its init builds its own runtime and the media server
+    // calls block_on, so it must run on a blocking thread, never inside the
+    // tokio runtime of this process.
+    let lvguo = {
+        let data_dir = std::env::var("HONGGUO_SIDECAR_DATA").unwrap_or_else(|_| {
+            std::env::temp_dir()
+                .join("hongguo-sidecar")
+                .to_string_lossy()
+                .into_owned()
+        });
+        tokio::task::spawn_blocking(move || {
+            let _ = std::fs::create_dir_all(&data_dir);
+            let mut cfg = lvguo_core::config::CoreInitConfig::default();
+            cfg.data_dir = data_dir;
+            cfg.host_kind = "custom".into();
+            match lvguo_core::runtime::init_core(cfg) {
+                Ok(core) => Some(core),
+                Err(e) => {
+                    eprintln!("lvguo init: {e}");
+                    None
+                }
+            }
+        })
+        .await
+        .ok()
+        .flatten()
+    };
+
     let env = match make_env().await {
         Ok(env) => env,
         Err(e) => {
@@ -434,16 +463,33 @@ async fn main() {
             .get("content_type")
             .and_then(Value::as_u64)
             .unwrap_or(1004) as i64;
-        // Play goes through call_env, not env: the Go host passes the logged-in
-        // account cookie so subscription/paid episodes resolve instead of coming
-        // back as an empty 200 video_model (2026-12-02, 九州四海修仙记 ep45+).
-        match fetch_play_model(&vid, content_type, &call_env).await {
+        let _ = content_type;
+        // Play is resolved by lvguo-core: its single-episode v5 request carries
+        // the X-Argus/X-Ladon signature the source now requires, and its raw
+        // response (video_list + encrypt_info.spade_a) is exactly what the Go
+        // core's own parser expects. The sidecar therefore returns the same
+        // "model" JSON it always did.
+        let outcome = match lvguo.clone() {
+            Some(core) => {
+                let vid = vid.clone();
+                match tokio::task::spawn_blocking(move || {
+                    core.rt.block_on(core.content.play_single(&vid))
+                })
+                .await
+                {
+                    Ok(inner) => inner,
+                    Err(e) => Err(format!("blocking task failed: {e}")),
+                }
+            }
+            None => Err("lvguo core is not initialised".to_string()),
+        };
+        match outcome {
             Ok(model) => {
                 let payload = json!({"ok": true, "model": model.to_string()});
                 let _ = writeln!(out, "{payload}");
             }
             Err(e) => {
-                let _ = writeln!(out, "{}", json!({"ok": false, "error": format!("{e:?}")}));
+                let _ = writeln!(out, "{}", json!({"ok": false, "error": format!("play: {e}")}));
             }
         }
         let _ = out.flush();

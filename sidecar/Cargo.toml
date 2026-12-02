@@ -10,5 +10,10 @@ edition = "2021"
 hongguo-api = { path = "extern/hongguo-desktop/crates/hongguo-api" }
 hongguo-signer = { path = "extern/hongguo-desktop/crates/hongguo-signer" }
 hongguo-common = { path = "extern/hongguo-desktop/crates/hongguo-common" }
+# lvguo-core carries the current X-Argus/X-Ladon play signing (GPL-3.0). The
+# reference implementation's Medusa v5 signature stopped being accepted on
+# 2026-12-02 (HTTP 200 + empty video_model), so play is resolved through this
+# crate while every other task keeps using hongguo-api.
+lvguo-core = { path = "extern/lvguo-core/core" }
 tokio = { version = "1", features = ["full"] }
 serde_json = "1"

@@ -1,0 +1,6 @@
+This sidecar bundles code from lvguo-core (https://github.com/Amor5207/lvguo-core),
+licensed under GPL-3.0. It is used only for the single-episode play signing
+(X-Argus / X-Ladon), which the source started requiring on 2026-12-02.
+
+If this binary is ever distributed, the GPL-3.0 obligations for the combined
+work apply.

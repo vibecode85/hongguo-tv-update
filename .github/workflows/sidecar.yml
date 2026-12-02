@@ -84,7 +84,12 @@ jobs:
           )
 
           local = []
-          for pattern in ("sidecar/src/**/*.rs", "sidecar/Cargo.toml", "sidecar/apply_patch.py"):
+          for pattern in (
+              "sidecar/src/**/*.rs",
+              "sidecar/Cargo.toml",
+              "sidecar/apply_patch.py",
+              "sidecar/apply_lvguo_patch.py",
+          ):
               for path in sorted(pathlib.Path(".").glob(pattern)):
                   local.append([str(path), hashlib.sha256(path.read_bytes()).hexdigest()])
 
@@ -117,6 +122,13 @@ jobs:
           git -C sidecar/extern/hongguo-desktop fetch --depth 1 origin "${{ steps.up.outputs.sha }}"
           git -C sidecar/extern/hongguo-desktop checkout -q FETCH_HEAD
           python3 sidecar/apply_patch.py
+          # 2026-12-02: the play endpoint switched to X-Argus/X-Ladon. Pinned
+          # lvguo-core (GPL-3.0) provides a working implementation; only the raw
+          # single-episode model is used, the sidecar keeps hongguo-api for every
+          # other task.
+          git clone --depth 1 https://github.com/Amor5207/lvguo-core sidecar/extern/lvguo-core
+          git -C sidecar/extern/lvguo-core checkout -q 98e13a601012d70a87ef0aaf409e4c25f727148d
+          python3 sidecar/apply_lvguo_patch.py
           export NDK="$ANDROID_HOME/ndk/27.2.12479018"
           TOOL="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin"
           cd sidecar
