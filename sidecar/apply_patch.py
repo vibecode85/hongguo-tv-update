@@ -5,6 +5,7 @@ it to whatever upstream HEAD is that day, and upstream may already have made a
 helper public (a blind replace once produced "pub pub mod request;").
 """
 import pathlib
+import re
 
 root = pathlib.Path(__file__).resolve().parent / "extern" / "hongguo-desktop"
 
@@ -76,4 +77,22 @@ print("patched reference crate")
 p = root / "crates/hongguo-api/src/danmaku/comments.rs"
 s = p.read_text()
 s = replace_once(s, '"count": 10,', '"count": 100,')
+p.write_text(s)
+
+
+# The official client moves ahead of the reference implementation. From
+# 2026-12-02 the source silently rejects the 7.4.3.32 identity: registration and
+# detail/episodes still work, but every play request comes back HTTP 200 with an
+# empty body (the reference's own issue #12 described the same "old fingerprint
+# silently rejected" behaviour). Re-stamp the identity constants to the current
+# official build so query / register template / UA / manifest codes stay
+# consistent with each other.
+p = root / "crates/hongguo-signer/src/device.rs"
+s = p.read_text()
+s = re.sub(r"APP_VERSION_CODE: u64 = \d+", "APP_VERSION_CODE: u64 = 74732", s)
+s = re.sub(r'APP_VERSION_CODE_STR: &str = "\d+"', 'APP_VERSION_CODE_STR: &str = "74732"', s)
+s = re.sub(r'APP_VERSION_NAME: &str = "[^"]+"', 'APP_VERSION_NAME: &str = "7.4.7.32"', s)
+s = re.sub(r"REGISTER_VERSION_CODE: u64 = \d+", "REGISTER_VERSION_CODE: u64 = 74732", s)
+s = re.sub(r'REGISTER_VERSION_CODE_STR: &str = "\d+"', 'REGISTER_VERSION_CODE_STR: &str = "74732"', s)
+s = re.sub(r'REGISTER_VERSION_NAME: &str = "[^"]+"', 'REGISTER_VERSION_NAME: &str = "7.4.7.32"', s)
 p.write_text(s)
