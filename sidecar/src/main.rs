@@ -434,7 +434,10 @@ async fn main() {
             .get("content_type")
             .and_then(Value::as_u64)
             .unwrap_or(1004) as i64;
-        match fetch_play_model(&vid, content_type, &env).await {
+        // Play goes through call_env, not env: the Go host passes the logged-in
+        // account cookie so subscription/paid episodes resolve instead of coming
+        // back as an empty 200 video_model (2026-12-02, 九州四海修仙记 ep45+).
+        match fetch_play_model(&vid, content_type, &call_env).await {
             Ok(model) => {
                 let payload = json!({"ok": true, "model": model.to_string()});
                 let _ = writeln!(out, "{payload}");
