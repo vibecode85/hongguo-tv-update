@@ -413,7 +413,7 @@ async fn main() {
                 hongguo_api::params::DetailRequestPolicy::default(),
                 &call_env,
             ).await;
-            let meta = hongguo_api::detail::fetch_series_meta(&series_id, &call_env).await.ok();
+            let meta = hongguo_api::detail::fetch_series_meta(&series_id, false, &call_env).await.ok();
             match list {
                 Ok(list) => {
                     let episodes: Vec<Value> = list
