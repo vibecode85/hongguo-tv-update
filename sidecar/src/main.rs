@@ -179,7 +179,11 @@ async fn main() {
                 let _ = out.flush();
                 continue;
             }
-            match hongguo_api::detail::fetch_episode_list(&series_id, &call_env).await {
+            match hongguo_api::detail::fetch_episode_list(
+                &series_id,
+                hongguo_api::params::DetailRequestPolicy::default(),
+                &call_env,
+            ).await {
                 Ok(list) => {
                     let episodes: Vec<Value> = list
                         .episodes
@@ -404,7 +408,11 @@ async fn main() {
                 let _ = out.flush();
                 continue;
             }
-            let list = hongguo_api::detail::fetch_episode_list(&series_id, &call_env).await;
+            let list = hongguo_api::detail::fetch_episode_list(
+                &series_id,
+                hongguo_api::params::DetailRequestPolicy::default(),
+                &call_env,
+            ).await;
             let meta = hongguo_api::detail::fetch_series_meta(&series_id, &call_env).await.ok();
             match list {
                 Ok(list) => {
