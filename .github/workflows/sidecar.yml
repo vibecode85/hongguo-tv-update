@@ -126,8 +126,13 @@ jobs:
           # lvguo-core (GPL-3.0) provides a working implementation; only the raw
           # single-episode model is used, the sidecar keeps hongguo-api for every
           # other task.
-          git clone --depth 1 https://github.com/Amor5207/lvguo-core sidecar/extern/lvguo-core
-          git -C sidecar/extern/lvguo-core checkout -q 98e13a601012d70a87ef0aaf409e4c25f727148d
+          # Fetch the pinned commit itself: a --depth 1 clone only has the branch
+          # tip, so it fails with "unable to read tree" as soon as upstream moves
+          # (2026-12-04, schedule run 47265575022).
+          git init -q sidecar/extern/lvguo-core
+          git -C sidecar/extern/lvguo-core remote add origin https://github.com/Amor5207/lvguo-core
+          git -C sidecar/extern/lvguo-core fetch -q --depth 1 origin 98e13a601012d70a87ef0aaf409e4c25f727148d
+          git -C sidecar/extern/lvguo-core checkout -q FETCH_HEAD
           python3 sidecar/apply_lvguo_patch.py
           export NDK="$ANDROID_HOME/ndk/27.2.12479018"
           TOOL="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin"
