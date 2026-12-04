@@ -7,7 +7,6 @@ use std::io::{BufRead, Write};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use hongguo_api::client::ApiEnv;
-use hongguo_api::play_url::fetch_play_model;
 use serde_json::{json, Value};
 
 fn now_millis() -> u64 {
