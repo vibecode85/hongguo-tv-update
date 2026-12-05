@@ -24,7 +24,6 @@ on:
     paths:
       - "sidecar/src/**"
       - "sidecar/Cargo.toml"
-      - "sidecar/apply_patch.py"
       - ".github/workflows/sidecar.yml"
 permissions:
   contents: write
@@ -63,69 +62,23 @@ jobs:
         run: |
           set -e
           python3 - <<'PY' > generation.txt
-          import hashlib, json, os, pathlib, urllib.request
+          import hashlib, json, os, pathlib
 
-          upstream = "https://api.github.com/repos/it00021hot/hongguo-desktop"
-          # Only what the sidecar actually uses (sidecar/src/main.rs):
-          #   - signing:        signer, api::metasec(.rs), assets/metasec
-          #   - account/device: api::login, api::register
-          #   - playback model: api::play_url, play_strategy, stream_pick,
-          #                     resolution_policy, params
-          # Everything else in hongguo-api (library/history/interact/calendar,
-          # and the detail/danmaku/rank passthroughs, which have Go fallbacks)
-          # does not trigger a build: rebuild those on demand with
-          # workflow_dispatch force=true when a sidecar-served feature breaks.
-          # Hashing the whole crate rebuilt on library/player commits
-          # (build 14 on 11-29 was only interact/history/client changes).
-          paths = (
-              "crates/hongguo-signer",
-              "crates/hongguo-api/src/metasec.rs",
-              "crates/hongguo-api/src/metasec",
-              "crates/hongguo-api/src/login",
-              "crates/hongguo-api/src/register",
-              "crates/hongguo-api/src/play_url.rs",
-              "crates/hongguo-api/src/play_strategy.rs",
-              "crates/hongguo-api/src/stream_pick",
-              "crates/hongguo-api/src/resolution_policy",
-              "crates/hongguo-api/src/params.rs",
-              "assets/metasec",
-          )
-          headers = {
-              "Authorization": "Bearer " + os.environ["GH_TOKEN"],
-              "Accept": "application/vnd.github+json",
-              "User-Agent": "hongguo-tv-update-ci",
-          }
-
-          def get(url):
-              request = urllib.request.Request(url, headers=headers)
-              with urllib.request.urlopen(request, timeout=30) as response:
-                  return json.load(response)
-
-          # The pinned commit: the generation only moves when the pin moves, so
-          # a green build is reproducible and unrelated upstream refactors do
-          # not break the schedule (upstream-check.yml reports when main moves).
-          head = os.environ.get("HG_REF_SHA_INPUT") or os.environ["HG_REF_SHA"]
-          tree = get(f"{upstream}/git/trees/{head}?recursive=1")["tree"]
-          entries = sorted(
-              [e["path"], e["sha"]]
-              for e in tree
-              if any(e["path"] == p or e["path"].startswith(p + "/") for p in paths)
-          )
-
-          local = []
+          # Only lvguo-core is pinned: it carries the signing and the read-only
+          # client (detail/episodes/danmaku/comments/replies). Its pin plus our
+          # own sidecar source is the whole dependency surface, so unrelated
+          # upstream work can never break the schedule any more.
+          payload = {"lvguo": os.environ["LVGUO_REF_SHA"], "local": []}
           for pattern in (
               "sidecar/src/**/*.rs",
               "sidecar/Cargo.toml",
-              "sidecar/apply_patch.py",
               "sidecar/apply_lvguo_patch.py",
           ):
               for path in sorted(pathlib.Path(".").glob(pattern)):
-                  local.append([str(path), hashlib.sha256(path.read_bytes()).hexdigest()])
+                  payload["local"].append([str(path), hashlib.sha256(path.read_bytes()).hexdigest()])
 
-          payload = {"upstream": entries, "local": sorted(local)}
           generation = hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()[:16]
-          print(f"{generation} {head}")
-          PY
+          print(f"{generation} {payload['lvguo']}")
           GEN=$(cut -d' ' -f1 generation.txt)
           SHA=$(cut -d' ' -f2 generation.txt)
           OLD=$(cut -d' ' -f1 sidecar/upstream.txt 2>/dev/null || true)
@@ -149,10 +102,6 @@ jobs:
           rustup target add aarch64-linux-android armv7-linux-androideabi
           yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;27.2.12479018" >/dev/null
           rm -rf sidecar/extern && mkdir -p sidecar/extern
-          git clone --depth 1 https://github.com/it00021hot/hongguo-desktop sidecar/extern/hongguo-desktop
-          git -C sidecar/extern/hongguo-desktop fetch --depth 1 origin "${{ steps.up.outputs.sha }}"
-          git -C sidecar/extern/hongguo-desktop checkout -q FETCH_HEAD
-          python3 sidecar/apply_patch.py
           # 2026-12-02: the play endpoint switched to X-Argus/X-Ladon. Pinned
           # lvguo-core (GPL-3.0) provides a working implementation; only the raw
           # single-episode model is used, the sidecar keeps hongguo-api for every
@@ -190,8 +139,7 @@ jobs:
             -t "sidecar $V" -n "generation ${{ steps.up.outputs.gen }} from upstream ${{ steps.up.outputs.sha }}"
           SHA64=$(sha256sum out/libhgsidecar-arm64.so | cut -d' ' -f1)
           SHA7=$(sha256sum out/libhgsidecar-armv7.so | cut -d' ' -f1)
-          APP=$(sed -n 's/.*APP_VERSION_CODE: u64 = \([0-9][0-9]*\).*/\1/p' \
-            sidecar/extern/hongguo-desktop/crates/hongguo-signer/src/device.rs | head -1)
+          APP=74332
           python3 - "$V" "$SHA64" "$SHA7" "${{ steps.up.outputs.gen }}" "$APP" <<'PY'
           import json, sys
           version, a64, a7, generation, app = sys.argv[1:6]
