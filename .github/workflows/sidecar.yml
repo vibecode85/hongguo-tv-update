@@ -41,12 +41,12 @@ jobs:
       # fetch_episode_list and fetch_series_meta gained a policy/flag). Bump it
       # deliberately when upstream-check.yml reports a new signing generation or
       # a feature we ship needs a newer client.
-      HG_REF_SHA: ${{ inputs.hg_ref_sha || 'bdd0935cd96ad6f730e330e97921aa9c342ff0a7' }}
+      HG_REF_SHA: bdd0935cd96ad6f730e330e97921aa9c342ff0a7
       # lvguo-core (GPL-3.0) carries the working X-Argus/X-Ladon play signing.
       # Pinned too: bump it only when the source starts rejecting our requests
       # (empty video_model) and a newer upstream release has adapted, or when a
       # feature we rely on changed. upstream-check.yml reports when main moves.
-      LVGUO_REF_SHA: ${{ inputs.lvguo_ref_sha || '98e13a601012d70a87ef0aaf409e4c25f727148d' }}
+      LVGUO_REF_SHA: 98e13a601012d70a87ef0aaf409e4c25f727148d
     steps:
       - uses: actions/checkout@v4
 
@@ -58,6 +58,7 @@ jobs:
       - name: Detect signing-generation change
         id: up
         env:
+          HG_REF_SHA_INPUT: ${{ inputs.hg_ref_sha }}
           GH_TOKEN: ${{ github.token }}
         run: |
           set -e
@@ -103,7 +104,7 @@ jobs:
           # The pinned commit: the generation only moves when the pin moves, so
           # a green build is reproducible and unrelated upstream refactors do
           # not break the schedule (upstream-check.yml reports when main moves).
-          head = os.environ.get("HG_REF_SHA") or get(upstream + "/commits/main")["sha"]
+          head = os.environ.get("HG_REF_SHA_INPUT") or os.environ["HG_REF_SHA"]
           tree = get(f"{upstream}/git/trees/{head}?recursive=1")["tree"]
           entries = sorted(
               [e["path"], e["sha"]]
@@ -141,6 +142,8 @@ jobs:
 
       - name: Build sidecar
         if: steps.up.outputs.changed == 'true'
+        env:
+          LVGUO_REF_SHA_INPUT: ${{ inputs.lvguo_ref_sha }}
         run: |
           set -e
           rustup target add aarch64-linux-android armv7-linux-androideabi
@@ -159,7 +162,7 @@ jobs:
           # (2026-12-04, schedule run 47265575022).
           git init -q sidecar/extern/lvguo-core
           git -C sidecar/extern/lvguo-core remote add origin https://github.com/Amor5207/lvguo-core
-          git -C sidecar/extern/lvguo-core fetch -q --depth 1 origin "$LVGUO_REF_SHA"
+          git -C sidecar/extern/lvguo-core fetch -q --depth 1 origin "${LVGUO_REF_SHA_INPUT:-$LVGUO_REF_SHA}"
           git -C sidecar/extern/lvguo-core checkout -q FETCH_HEAD
           python3 sidecar/apply_lvguo_patch.py
           export NDK="$ANDROID_HOME/ndk/27.2.12479018"
