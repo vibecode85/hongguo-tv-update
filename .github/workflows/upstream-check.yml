@@ -50,5 +50,4 @@ jobs:
               gh issue create --repo "$GITHUB_REPOSITORY" --title "$TITLE" --body "$BODY"
             fi
           }
-          check hongguo-desktop HG_REF_SHA it00021hot/hongguo-desktop
           check lvguo-core LVGUO_REF_SHA Amor5207/lvguo-core

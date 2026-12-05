@@ -8,10 +8,6 @@ on:
         description: "Rebuild even when the signing generation is unchanged"
         type: boolean
         default: false
-      hg_ref_sha:
-        description: "Reference client commit to try (blank = the pinned HG_REF_SHA)"
-        type: string
-        default: ""
       lvguo_ref_sha:
         description: "lvguo-core commit to try (blank = the pinned LVGUO_REF_SHA)"
         type: string
@@ -34,13 +30,6 @@ jobs:
   build:
     runs-on: ubuntu-latest
     env:
-      # Reference client commit the sidecar compiles against. Pinned on purpose:
-      # tracking main meant every upstream refactor broke the scheduled build
-      # (2026-12-04: single_model_payload gained two arguments, then
-      # fetch_episode_list and fetch_series_meta gained a policy/flag). Bump it
-      # deliberately when upstream-check.yml reports a new signing generation or
-      # a feature we ship needs a newer client.
-      HG_REF_SHA: bdd0935cd96ad6f730e330e97921aa9c342ff0a7
       # lvguo-core (GPL-3.0) carries the working X-Argus/X-Ladon play signing.
       # Pinned too: bump it only when the source starts rejecting our requests
       # (empty video_model) and a newer upstream release has adapted, or when a
@@ -57,7 +46,6 @@ jobs:
       - name: Detect signing-generation change
         id: up
         env:
-          HG_REF_SHA_INPUT: ${{ inputs.hg_ref_sha }}
           GH_TOKEN: ${{ github.token }}
         run: |
           set -e
@@ -79,6 +67,7 @@ jobs:
 
           generation = hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()[:16]
           print(f"{generation} {payload['lvguo']}")
+          PY
           GEN=$(cut -d' ' -f1 generation.txt)
           SHA=$(cut -d' ' -f2 generation.txt)
           OLD=$(cut -d' ' -f1 sidecar/upstream.txt 2>/dev/null || true)
@@ -102,10 +91,9 @@ jobs:
           rustup target add aarch64-linux-android armv7-linux-androideabi
           yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;27.2.12479018" >/dev/null
           rm -rf sidecar/extern && mkdir -p sidecar/extern
-          # 2026-12-02: the play endpoint switched to X-Argus/X-Ladon. Pinned
-          # lvguo-core (GPL-3.0) provides a working implementation; only the raw
-          # single-episode model is used, the sidecar keeps hongguo-api for every
-          # other task.
+          # lvguo-core (GPL-3.0) is the only dependency: signing + the read-only
+          # client. Pinned, and the generation hash only covers this pin and our
+          # own source.
           # Fetch the pinned commit itself: a --depth 1 clone only has the branch
           # tip, so it fails with "unable to read tree" as soon as upstream moves
           # (2026-12-04, schedule run 47265575022).
