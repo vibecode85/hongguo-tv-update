@@ -3,17 +3,11 @@ name = "hgsidecar"
 version = "0.1.0"
 edition = "2021"
 
-# Clone the reference implementation into sidecar/extern/hongguo-desktop first:
-#   git clone --depth 1 https://github.com/it00021hot/hongguo-desktop sidecar/extern/hongguo-desktop
-# and apply sidecar/patches/0001-fetch-play-model.patch to it (see README).
 [dependencies]
-hongguo-api = { path = "extern/hongguo-desktop/crates/hongguo-api" }
-hongguo-signer = { path = "extern/hongguo-desktop/crates/hongguo-signer" }
-hongguo-common = { path = "extern/hongguo-desktop/crates/hongguo-common" }
-# lvguo-core carries the current X-Argus/X-Ladon play signing (GPL-3.0). The
-# reference implementation's Medusa v5 signature stopped being accepted on
-# 2026-12-02 (HTTP 200 + empty video_model), so play is resolved through this
-# crate while every other task keeps using hongguo-api.
+# Only lvguo-core (GPL-3.0): it carries the current X-Argus/X-Ladon signing and
+# the whole read-only client (detail/episodes/danmaku/comments/replies). The
+# reference hongguo-desktop crate is no longer needed — rank and the reading
+# passthrough fall back to the Go core's own signer.
 lvguo-core = { path = "extern/lvguo-core/core" }
 tokio = { version = "1", features = ["full"] }
 serde_json = "1"

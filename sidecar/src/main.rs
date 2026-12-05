@@ -6,7 +6,6 @@
 use std::io::{BufRead, Write};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use hongguo_api::client::ApiEnv;
 use serde_json::{json, Value};
 
 fn now_millis() -> u64 {
@@ -14,38 +13,6 @@ fn now_millis() -> u64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
         .unwrap_or(0)
-}
-
-async fn make_env() -> Result<ApiEnv, String> {
-    let cdid = hongguo_signer::fresh_cdid();
-    let mut env = ApiEnv {
-        proxy: Default::default(),
-        device: hongguo_signer::anonymous_profile(&cdid),
-        cookie: None,
-        x_tt_token: None,
-    };
-    let material = hongguo_api::register::RegisterMaterial::mint();
-    let reg = hongguo_api::register::register_material(
-        &env,
-        &material,
-        hongguo_api::register::REGISTER_ORIGIN,
-        now_millis(),
-    )
-    .await
-    .map_err(|e| format!("register: {e:?}"))?;
-    env.device.set("device_id", &reg.device_id);
-    env.device.set("iid", &reg.install_id);
-    if !reg.cdid.is_empty() {
-        env.device.set("cdid", &reg.cdid);
-    }
-    if !reg.openudid.is_empty() {
-        env.device.set("openudid", &reg.openudid);
-    }
-    eprintln!(
-        "registered device={} iid={} cdid={}",
-        reg.device_id, reg.install_id, reg.cdid
-    );
-    Ok(env)
 }
 
 /// lvguo returns `{"code":0,"data":{vid:node}}` where node.video_model is the
@@ -98,13 +65,6 @@ async fn main() {
         .flatten()
     };
 
-    let env = match make_env().await {
-        Ok(env) => env,
-        Err(e) => {
-            println!("{}", json!({"ok": false, "error": e}));
-            return;
-        }
-    };
     let stdin = std::io::stdin();
     let mut out = std::io::stdout();
     for line in stdin.lock().lines() {
@@ -127,15 +87,6 @@ async fn main() {
             .get("cookie")
             .and_then(Value::as_str)
             .unwrap_or("");
-        let call_env = if cookie.is_empty() {
-            env.clone()
-        } else {
-            ApiEnv {
-                cookie: Some(cookie.to_string()),
-                ..env.clone()
-            }
-        };
-
         // Two tasks share this process: "episodes" pulls the official episode
         // table (numerical vids), everything else resolves one stream model.
         // Keeping the episode table here means an id/endpoint change shipped
@@ -200,37 +151,6 @@ async fn main() {
             let _ = out.flush();
             continue;
         }
-        // Ranking: the request parameters and the cell_view parsing live in the
-        // Ranking: the request parameters and the cell_view parsing live in the
-        // reference crate; the whole page (items + selector tabs) is returned as
-        // JSON for the Go host to shape into its list model.
-        if request.get("task").and_then(Value::as_str) == Some("rank") {
-            let req = hongguo_api::rank::RankReq {
-                selected: request.get("selected").and_then(Value::as_str).unwrap_or(""),
-                sub: request.get("sub").and_then(Value::as_str).unwrap_or(""),
-                panel: request.get("panel").and_then(Value::as_str),
-                background: request.get("background").and_then(Value::as_str),
-                offset: request.get("offset").and_then(Value::as_i64).unwrap_or(0),
-                session_id: request.get("session_id").and_then(Value::as_str).unwrap_or(""),
-                rank_version: request.get("rank_version").and_then(Value::as_str).unwrap_or(""),
-            };
-            match hongguo_api::rank::fetch_rank_ex(req, &call_env).await {
-                Ok(page) => {
-                    let payload = json!({
-                        "ok": true,
-                        "task": "rank",
-                        "page": serde_json::to_value(&page).unwrap_or(Value::Null)
-                    });
-                    let _ = writeln!(out, "{payload}");
-                }
-                Err(e) => {
-                    let _ = writeln!(out, "{}", json!({"ok": false, "error": format!("{e:?}")}));
-                }
-            }
-            let _ = out.flush();
-            continue;
-        }
-
         // Comments (one page) and replies (one page) for the discussion panel.
         // Read-only and stateless, like danmaku.
         if matches!(
@@ -372,57 +292,8 @@ async fn main() {
             let _ = out.flush();
             continue;
         }
-        // Generic signed passthrough for the reading domain (history, progress,
-        // Generic signed passthrough for the reading domain (history, progress,
-        // favorites, follows). The Go host keeps the flow and payloads; only
-        // signing/transport live here, so a signature generation change is a
-        // sidecar update, not an APK or core change.
-        if request.get("task").and_then(Value::as_str) == Some("reading") {
-            let path = request.get("path").and_then(Value::as_str).unwrap_or("");
-            if path.is_empty() {
-                let _ = writeln!(out, "{}", json!({"ok": false, "error": "missing path"}));
-                let _ = out.flush();
-                continue;
-            }
-            let method = request.get("method").and_then(Value::as_str).unwrap_or("GET").to_uppercase();
-            let query: Vec<(String, String)> = request
-                .get("query")
-                .and_then(Value::as_object)
-                .map(|map| {
-                    map.iter()
-                        .map(|(key, value)| {
-                            let text = value.as_str().map(str::to_string).unwrap_or_else(|| value.to_string());
-                            (key.clone(), text)
-                        })
-                        .collect()
-                })
-                .unwrap_or_default();
-            let body = request.get("body").map(|value| value.to_string().into_bytes());
-            match hongguo_api::client::api_call_reading(
-                hongguo_api::client::SINFONLINEC_API_ORIGIN,
-                path,
-                body,
-                &query,
-                &call_env,
-            )
-            .await
-            {
-                Ok(bytes) => {
-                    let text = String::from_utf8_lossy(&bytes).to_string();
-                    let payload = json!({"ok": true, "status": 200, "body": text});
-                    let _ = writeln!(out, "{payload}");
-                }
-                Err(e) => {
-                    let _ = writeln!(out, "{}", json!({"ok": false, "error": format!("{e:?}")}));
-                }
-            }
-            let _ = out.flush();
-            continue;
-        }
-        // Series detail: title/cover/intro/episodes/actors from the official
-        // app endpoints. Keeping it here means the web page is no longer part
-        // of any playback-critical path, and a change in these endpoints only
-        // needs a new sidecar (sidecar.json), not a new core.
+        // Series detail: title/cover/intro/episodes/actors from lvguo-core's
+        // official client (the web page is no longer part of any critical path).
         if request.get("task").and_then(Value::as_str) == Some("detail") {
             let series_id = request
                 .get("series_id")
@@ -477,11 +348,13 @@ async fn main() {
                         "episode_count": episodes.len(),
                         "episodes": episodes,
                         "intro": detail.intro,
-                        "tags": if detail.tag.is_empty() { Vec::<String>::new() } else { detail.tag.split(',').map(|t| t.trim().to_string()).collect() },
+                        "tags": if detail.tag.is_empty() { Vec::<String>::new() } else { detail.tag.split(',').map(|t| t.trim().to_string()).collect::<Vec<_>>() },
                         "play_count": detail.plays,
-                        "hot_score": detail.heat,
+                        // The Go host types these as numbers; lvguo only has the
+                        // display string for heat, so report 0 instead of a string.
+                        "hot_score": 0,
                         "update_frequency": "",
-                        "series_status": "",
+                        "series_status": 0,
                         "episode_total_count": detail.count,
                         "actors": actors
                     });
