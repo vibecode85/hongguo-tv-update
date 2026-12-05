@@ -19,3 +19,102 @@ if before in s:
     print("patched lvguo play_single visibility")
 else:
     print("lvguo play_single already public (or moved)")
+
+# Adapter for the sidecar's `reading` passthrough: the Go core owns the paths and
+# payloads (history/progress/bookshelf/ugc state/detail preload), lvguo owns the
+# device profile and the X-Argus/X-Ladon signature. Expose one generic signed
+# call so the sidecar can drop the reference crate entirely.
+adapter = '''
+    /// Generic signed request for the sidecar's reading passthrough.
+    pub async fn raw_signed(
+        &self,
+        cookie: &str,
+        path: &str,
+        method: &str,
+        query: &[(String, String)],
+        body: Option<&Value>,
+    ) -> Result<Value, String> {
+        let dev = self.devices.get().await?;
+        let profile = &self.cfg.device_profile;
+        let signer = PlaybackSigner::new(&dev.id, &profile.version_name)?;
+        let host = "api5-normal-sinfonlinea.fqnovel.com";
+        let method = method.trim().to_uppercase();
+        let raw = if method == "POST" {
+            body.map(|b| serde_json::to_vec(b))
+                .transpose()
+                .map_err(|e| e.to_string())?
+        } else {
+            None
+        };
+        let mut p: Vec<(String, String)> = vec![
+            ("device_platform".into(), "android".into()),
+            ("os".into(), "android".into()),
+            ("ssmix".into(), "a".into()),
+            ("_rticket".into(), "0".into()),
+            ("cdid".into(), dev.cdid.clone()),
+            ("channel".into(), profile.channel.clone()),
+            ("aid".into(), "8662".into()),
+            ("app_name".into(), "novelread".into()),
+            ("version_code".into(), profile.version_code.clone()),
+            ("version_name".into(), profile.version_name.clone()),
+            ("manifest_version_code".into(), profile.version_code.clone()),
+            ("update_version_code".into(), profile.version_code.clone()),
+            ("resolution".into(), profile.resolution.clone()),
+            ("dpi".into(), profile.dpi.clone()),
+            ("device_type".into(), profile.device_type.clone()),
+            ("device_brand".into(), profile.device_brand.clone()),
+            ("language".into(), "zh".into()),
+            ("os_api".into(), profile.os_api.clone()),
+            ("os_version".into(), profile.os_version.clone()),
+            ("ac".into(), "wifi".into()),
+            ("host_abi".into(), "arm64-v8a".into()),
+            ("dragon_device_type".into(), "phone".into()),
+            ("pv_player".into(), profile.version_code.clone()),
+            ("compliance_status".into(), "0".into()),
+            ("need_personal_recommend".into(), "1".into()),
+            ("player_so_load".into(), "1".into()),
+            ("is_android_pad_screen".into(), "0".into()),
+            ("rom_version".into(), profile.rom_version.clone()),
+            ("iid".into(), dev.iid.clone()),
+            ("device_id".into(), dev.id.clone()),
+        ];
+        if !dev.egdi.is_empty() {
+            set_param(&mut p, "klink_egdi", &dev.egdi);
+        }
+        for (k, v) in query {
+            set_param(&mut p, k, v);
+        }
+        let endpoint = format!("https://{host}{path}");
+        let signed = signer.sign_mobile_v5(&endpoint, &p, raw.as_deref(), now_ms(), None)?;
+        let mut h: Vec<(String, String)> = vec![
+            ("User-Agent".into(), profile.ua.clone()),
+            ("Accept".into(), "application/json".into()),
+        ];
+        if raw.is_some() {
+            h.push(("Content-Type".into(), "application/json".into()));
+        }
+        for (k, v) in signed.headers {
+            if raw.is_none()
+                && (k.eq_ignore_ascii_case("Content-Type") || k.eq_ignore_ascii_case("x-ss-stub"))
+            {
+                continue;
+            }
+            h.push((k, v));
+        }
+        if !cookie.is_empty() {
+            h.push(("Cookie".into(), cookie.to_string()));
+        }
+        let r = do_request(&self.http, &method, &signed.url, &h, raw.as_deref()).await?;
+        r.json().map_err(|e| e.to_string())
+    }
+
+'''
+anchor = "    pub async fn detail(&self, cookie: &str, id: &str) -> Result<Detail, String> {"
+if "pub async fn raw_signed" not in s:
+    if anchor not in s:
+        raise SystemExit("lvguo detail anchor moved; update apply_lvguo_patch.py")
+    s = s.replace(anchor, adapter + anchor, 1)
+    p.write_text(s)
+    print("patched lvguo raw_signed adapter")
+else:
+    print("lvguo raw_signed adapter already applied")

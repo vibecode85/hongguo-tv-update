@@ -367,6 +367,58 @@ async fn main() {
             let _ = out.flush();
             continue;
         }
+        // Generic signed passthrough for the reading domain (history, progress,
+        // bookshelf, ugc action state, detail preload). The Go host owns the flow
+        // and payloads; lvguo owns the device profile and the signature.
+        if request.get("task").and_then(Value::as_str) == Some("reading") {
+            let path = request.get("path").and_then(Value::as_str).unwrap_or("").to_string();
+            if path.is_empty() {
+                let _ = writeln!(out, "{}", json!({"ok": false, "error": "missing path"}));
+                let _ = out.flush();
+                continue;
+            }
+            let method = request
+                .get("method")
+                .and_then(Value::as_str)
+                .unwrap_or("GET")
+                .to_uppercase();
+            let query: Vec<(String, String)> = request
+                .get("query")
+                .and_then(Value::as_object)
+                .map(|map| {
+                    map.iter()
+                        .map(|(key, value)| {
+                            let text = value.as_str().map(str::to_string).unwrap_or_else(|| value.to_string());
+                            (key.clone(), text)
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            let body = request.get("body").cloned();
+            let ck = cookie.to_string();
+            let outcome = match lvguo.clone() {
+                Some(core) => match tokio::task::spawn_blocking(move || {
+                    core.rt.block_on(core.content.raw_signed(&ck, &path, &method, &query, body.as_ref()))
+                })
+                .await
+                {
+                    Ok(inner) => inner,
+                    Err(e) => Err(format!("blocking task failed: {e}")),
+                },
+                None => Err("lvguo core is not initialised".to_string()),
+            };
+            match outcome {
+                Ok(value) => {
+                    let payload = json!({"ok": true, "status": 200, "body": value.to_string()});
+                    let _ = writeln!(out, "{payload}");
+                }
+                Err(e) => {
+                    let _ = writeln!(out, "{}", json!({"ok": false, "error": format!("reading: {e}")}));
+                }
+            }
+            let _ = out.flush();
+            continue;
+        }
         let vid = request
             .get("vid")
             .and_then(Value::as_str)
