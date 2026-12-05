@@ -1,0 +1,35 @@
+name: upstream-check
+on:
+  schedule:
+    - cron: "27 4 * * *"
+  workflow_dispatch:
+permissions:
+  contents: read
+  issues: write
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compare the pinned reference client with upstream main
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -e
+          PIN=$(sed -n 's/.*HG_REF_SHA: *\([0-9a-f]\{7,40\}\).*/\1/p' .github/workflows/sidecar.yml | head -1)
+          test -n "$PIN" || { echo "no HG_REF_SHA in sidecar.yml"; exit 1; }
+          MAIN=$(curl -fsS -H "Authorization: Bearer $GH_TOKEN" \
+            https://api.github.com/repos/it00021hot/hongguo-desktop/commits/main | python3 -c 'import json,sys;print(json.load(sys.stdin)["sha"])')
+          echo "pinned=$PIN main=$MAIN"
+          if [ "$PIN" = "$MAIN" ]; then
+            echo "the sidecar pin is current" | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          TITLE="sidecar: hongguo-desktop moved past $PIN"
+          BODY=$(printf 'The sidecar builds against the pinned reference commit `%s`.\n\nUpstream `main` is now `%s`.\n\nBump `HG_REF_SHA` in `.github/workflows/sidecar.yml` only when the new commit carries a signing/account/protocol change we need (or a fix for a sidecar-served feature): run the `sidecar` workflow with `force=true` on a branch with the new pin and merge it when green. Unrelated UI/PC work does not need a bump.\n\nDiff: https://github.com/it00021hot/hongguo-desktop/compare/%s...%s\n' "$PIN" "$MAIN" "$PIN" "$MAIN")
+          gh issue list --repo "$GITHUB_REPOSITORY" --state open --search "$TITLE in:title" --json number --jq '.[0].number' > /tmp/existing
+          if [ -s /tmp/existing ] && [ "$(cat /tmp/existing)" != "null" ]; then
+            gh issue comment "$(cat /tmp/existing)" --repo "$GITHUB_REPOSITORY" --body "$BODY"
+          else
+            gh issue create --repo "$GITHUB_REPOSITORY" --title "$TITLE" --body "$BODY"
+          fi

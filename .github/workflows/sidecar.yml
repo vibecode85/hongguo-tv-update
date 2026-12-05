@@ -22,6 +22,14 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-latest
+    env:
+      # Reference client commit the sidecar compiles against. Pinned on purpose:
+      # tracking main meant every upstream refactor broke the scheduled build
+      # (2026-12-04: single_model_payload gained two arguments, then
+      # fetch_episode_list and fetch_series_meta gained a policy/flag). Bump it
+      # deliberately when upstream-check.yml reports a new signing generation or
+      # a feature we ship needs a newer client.
+      HG_REF_SHA: bdd0935cd96ad6f730e330e97921aa9c342ff0a7
     steps:
       - uses: actions/checkout@v4
 
@@ -75,7 +83,10 @@ jobs:
               with urllib.request.urlopen(request, timeout=30) as response:
                   return json.load(response)
 
-          head = get(upstream + "/commits/main")["sha"]
+          # The pinned commit: the generation only moves when the pin moves, so
+          # a green build is reproducible and unrelated upstream refactors do
+          # not break the schedule (upstream-check.yml reports when main moves).
+          head = os.environ.get("HG_REF_SHA") or get(upstream + "/commits/main")["sha"]
           tree = get(f"{upstream}/git/trees/{head}?recursive=1")["tree"]
           entries = sorted(
               [e["path"], e["sha"]]
