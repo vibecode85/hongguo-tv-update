@@ -6,6 +6,7 @@ on:
 permissions:
   contents: read
   issues: write
+  actions: write
 jobs:
   check:
     runs-on: ubuntu-latest
@@ -35,6 +36,17 @@ jobs:
             if [ -n "$EXISTING" ]; then
               gh issue comment "$EXISTING" --repo "$GITHUB_REPOSITORY" --body "$BODY"
             else
+              # First time this drift is seen: also run a compile-only build with
+              # the new commit, so the issue says whether it is even buildable
+              # before anyone edits code. Nothing is published (dry_run).
+              case "$repo" in
+                lvguo-core) FLAGS="-f lvguo_ref_sha=$MAIN" ;;
+                *) FLAGS="-f hg_ref_sha=$MAIN" ;;
+              esac
+              gh workflow run sidecar.yml --repo "$GITHUB_REPOSITORY" --ref main \
+                -f force=true -f dry_run=true $FLAGS || true
+              BODY="$BODY
+              A compile-only build against $MAIN was dispatched: https://github.com/$GITHUB_REPOSITORY/actions/workflows/sidecar.yml (nothing is published until the pin is bumped)."
               gh issue create --repo "$GITHUB_REPOSITORY" --title "$TITLE" --body "$BODY"
             fi
           }

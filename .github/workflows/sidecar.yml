@@ -8,6 +8,18 @@ on:
         description: "Rebuild even when the signing generation is unchanged"
         type: boolean
         default: false
+      hg_ref_sha:
+        description: "Reference client commit to try (blank = the pinned HG_REF_SHA)"
+        type: string
+        default: ""
+      lvguo_ref_sha:
+        description: "lvguo-core commit to try (blank = the pinned LVGUO_REF_SHA)"
+        type: string
+        default: ""
+      dry_run:
+        description: "Compile only: do not publish a release or move sidecar.json"
+        type: boolean
+        default: false
   push:
     paths:
       - "sidecar/src/**"
@@ -29,12 +41,12 @@ jobs:
       # fetch_episode_list and fetch_series_meta gained a policy/flag). Bump it
       # deliberately when upstream-check.yml reports a new signing generation or
       # a feature we ship needs a newer client.
-      HG_REF_SHA: bdd0935cd96ad6f730e330e97921aa9c342ff0a7
+      HG_REF_SHA: ${{ inputs.hg_ref_sha || 'bdd0935cd96ad6f730e330e97921aa9c342ff0a7' }}
       # lvguo-core (GPL-3.0) carries the working X-Argus/X-Ladon play signing.
       # Pinned too: bump it only when the source starts rejecting our requests
       # (empty video_model) and a newer upstream release has adapted, or when a
       # feature we rely on changed. upstream-check.yml reports when main moves.
-      LVGUO_REF_SHA: 98e13a601012d70a87ef0aaf409e4c25f727148d
+      LVGUO_REF_SHA: ${{ inputs.lvguo_ref_sha || '98e13a601012d70a87ef0aaf409e4c25f727148d' }}
     steps:
       - uses: actions/checkout@v4
 
@@ -163,7 +175,7 @@ jobs:
           cp target/armv7-linux-androideabi/release/hgsidecar ../out/libhgsidecar-armv7.so
 
       - name: Publish release and manifest
-        if: steps.up.outputs.changed == 'true'
+        if: steps.up.outputs.changed == 'true' && inputs.dry_run != true
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -201,7 +213,7 @@ jobs:
       # newest assets. Keep exactly one release (+tag) so `gh release list` max+1
       # still yields a monotonic version, and drop orphan tags from older runs.
       - name: Keep only the newest build
-        if: steps.up.outputs.changed == 'true'
+        if: steps.up.outputs.changed == 'true' && inputs.dry_run != true
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
