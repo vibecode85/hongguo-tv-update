@@ -48,22 +48,6 @@ async fn make_env() -> Result<ApiEnv, String> {
     Ok(env)
 }
 
-fn comment_json(item: &hongguo_api::danmaku::CommentItem) -> Value {
-    json!({
-        "id": item.comment_id,
-        "text": item.text,
-        "user_id": item.user_id,
-        "user_name": item.user_name,
-        "avatar": item.avatar,
-        "created": item.create_time,
-        "likes": item.digg_count,
-        "replies": item.reply_count,
-        "liked": item.user_digg,
-        "score": item.score,
-        "score_suffix": item.score_suffix_text
-    })
-}
-
 /// lvguo returns `{"code":0,"data":{vid:node}}` where node.video_model is the
 /// JSON string the Go core's own parser expects. Hand back that inner object so
 /// video_list / encrypt_info.spade_a / fallback_api land where it looks for them.
@@ -78,18 +62,6 @@ fn lvguo_video_model(raw: &Value, vid: &str) -> Option<Value> {
         Some(inner @ Value::Object(_)) => Some(inner.clone()),
         _ => Some(node.clone()),
     }
-}
-
-fn reply_json(item: &hongguo_api::danmaku::ReplyItem) -> Value {
-    json!({
-        "id": item.reply_id,
-        "text": item.text,
-        "user_id": item.user_id,
-        "user_name": item.user_name,
-        "avatar": item.avatar,
-        "created": item.create_time,
-        "likes": item.digg_count
-    })
 }
 
 #[tokio::main]
@@ -179,21 +151,32 @@ async fn main() {
                 let _ = out.flush();
                 continue;
             }
-            match hongguo_api::detail::fetch_episode_list(
-                &series_id,
-                hongguo_api::params::DetailRequestPolicy::default(),
-                &call_env,
-            ).await {
-                Ok(list) => {
-                    let episodes: Vec<Value> = list
+            // lvguo-core owns the whole client now: detail() already returns the
+            // episode table, so the sidecar no longer needs the reference crate
+            // for it.
+            let outcome = match lvguo.clone() {
+                Some(core) => {
+                    let sid = series_id.clone();
+                    let ck = cookie.to_string();
+                    match tokio::task::spawn_blocking(move || {
+                        core.rt.block_on(core.content.detail(&ck, &sid))
+                    })
+                    .await
+                    {
+                        Ok(inner) => inner,
+                        Err(e) => Err(format!("blocking task failed: {e}")),
+                    }
+                }
+                None => Err("lvguo core is not initialised".to_string()),
+            };
+            match outcome {
+                Ok(detail) => {
+                    let episodes: Vec<Value> = detail
                         .episodes
                         .iter()
                         .map(|episode| {
-                            // The reference stores the episode blurb in
-                            // `title`; the TV labels episodes by index, so it
-                            // is not shipped (it can be several KB per row).
                             json!({
-                                "index": episode.vid_index,
+                                "index": episode.index,
                                 "vid": episode.vid,
                                 "duration": episode.duration
                             })
@@ -202,21 +185,22 @@ async fn main() {
                     let payload = json!({
                         "ok": true,
                         "task": "episodes",
-                        "series_id": if list.series_id.is_empty() { series_id } else { list.series_id },
-                        "title": list.title,
-                        "cover": list.cover,
-                        "content_type": list.content_type,
+                        "series_id": if detail.id.is_empty() { series_id } else { detail.id },
+                        "title": detail.title,
+                        "cover": detail.cover,
+                        "content_type": 1004,
                         "episodes": episodes
                     });
                     let _ = writeln!(out, "{payload}");
                 }
                 Err(e) => {
-                    let _ = writeln!(out, "{}", json!({"ok": false, "error": format!("{e:?}")}));
+                    let _ = writeln!(out, "{}", json!({"ok": false, "error": format!("episodes: {e}")}));
                 }
             }
             let _ = out.flush();
             continue;
         }
+        // Ranking: the request parameters and the cell_view parsing live in the
         // Ranking: the request parameters and the cell_view parsing live in the
         // reference crate; the whole page (items + selector tabs) is returned as
         // JSON for the Go host to shape into its list model.
@@ -263,41 +247,70 @@ async fn main() {
                 let _ = out.flush();
                 continue;
             }
-            let payload = if task == "comments" {
-                match hongguo_api::danmaku::fetch_comments_page(group_id, book_id, cursor, &call_env).await {
-                    Ok(page) => {
-                        let items: Vec<Value> = page.items.iter().map(comment_json).collect();
-                        json!({
-                            "ok": true,
-                            "task": "comments",
-                            "items": items,
-                            "total": page.total,
-                            "has_more": page.has_more,
-                            "cursor": page.next_cursor
-                        })
+            let ck = cookie.to_string();
+            let gid = group_id.to_string();
+            let bid = book_id.to_string();
+            let cid = comment_id.to_string();
+            let cur = cursor.to_string();
+            let outcome = match lvguo.clone() {
+                Some(core) => {
+                    let task = task.to_string();
+                    match tokio::task::spawn_blocking(move || {
+                        if task == "comments" {
+                            core.rt.block_on(core.content.comments(&ck, &bid, &gid, &cur))
+                        } else {
+                            core.rt.block_on(core.content.comment_replies(&ck, &bid, &gid, &cid, &cur))
+                        }
+                    })
+                    .await
+                    {
+                        Ok(inner) => inner,
+                        Err(e) => Err(format!("blocking task failed: {e}")),
                     }
-                    Err(e) => json!({"ok": false, "error": format!("{e:?}")}),
                 }
-            } else {
-                match hongguo_api::danmaku::fetch_comment_replies(group_id, book_id, comment_id, cursor, &call_env).await {
-                    Ok(page) => {
-                        let items: Vec<Value> = page.items.iter().map(reply_json).collect();
-                        json!({
-                            "ok": true,
-                            "task": "replies",
-                            "items": items,
-                            "has_more": page.has_more,
-                            "cursor": page.next_cursor
+                None => Err("lvguo core is not initialised".to_string()),
+            };
+            let payload = match outcome {
+                Ok(value) => {
+                    let items: Vec<Value> = value
+                        .get("items")
+                        .and_then(Value::as_array)
+                        .map(|rows| {
+                            rows.iter()
+                                .map(|item| {
+                                    json!({
+                                        "id": item.get("id").cloned().unwrap_or(Value::Null),
+                                        "text": item.get("text").cloned().unwrap_or(Value::Null),
+                                        "user_id": "",
+                                        "user_name": item.get("user").cloned().unwrap_or(Value::Null),
+                                        "avatar": item.get("avatar").cloned().unwrap_or(Value::Null),
+                                        "created": item.get("created").cloned().unwrap_or(Value::Null),
+                                        "likes": item.get("likes").cloned().unwrap_or(Value::Null),
+                                        "replies": item.get("replyCount").cloned().unwrap_or(Value::Null),
+                                        "liked": item.get("liked").cloned().unwrap_or(Value::Null),
+                                        "score": "",
+                                        "score_suffix": ""
+                                    })
+                                })
+                                .collect()
                         })
-                    }
-                    Err(e) => json!({"ok": false, "error": format!("{e:?}")}),
+                        .unwrap_or_default();
+                    json!({
+                        "ok": true,
+                        "task": task,
+                        "items": items,
+                        "total": value.get("total").cloned().unwrap_or(json!(0)),
+                        "has_more": value.get("has_more").cloned().unwrap_or(json!(false)),
+                        "cursor": value.get("cursor").cloned().unwrap_or(json!(""))
+                    })
                 }
+                Err(e) => json!({"ok": false, "error": format!("{task}: {e}")}),
             };
             let _ = writeln!(out, "{payload}");
             let _ = out.flush();
             continue;
         }
-
+        // Danmaku windows: commentapi with comment_type=20, one window per call.
         // Danmaku windows: commentapi with comment_type=20, one window per call.
         // The parameter shape moves with the official client, so it lives here
         // (sidecar.json) instead of the Go core.
@@ -309,24 +322,37 @@ async fn main() {
                 let _ = out.flush();
                 continue;
             }
-            let start = request.get("start").and_then(Value::as_u64).unwrap_or(0);
-            let duration = request.get("duration").and_then(Value::as_u64).unwrap_or(600_000);
-            let cursor = request.get("cursor").and_then(Value::as_str).unwrap_or("");
-            match hongguo_api::danmaku::fetch_danmaku_window_page(
-                group_id, book_id, start, duration, cursor, &call_env,
-            )
-            .await
-            {
+            let start = request.get("start").and_then(Value::as_i64).unwrap_or(0);
+            let duration = request.get("duration").and_then(Value::as_i64).unwrap_or(600_000);
+            let cursor = request.get("cursor").and_then(Value::as_str).unwrap_or("").to_string();
+            let ck = cookie.to_string();
+            let gid = group_id.to_string();
+            let bid = book_id.to_string();
+            let outcome = match lvguo.clone() {
+                Some(core) => match tokio::task::spawn_blocking(move || {
+                    let owned = std::collections::HashSet::new();
+                    core.rt.block_on(core.content.danmaku_page(
+                        &ck, &bid, &gid, start, duration, 500, &cursor, "", &owned,
+                    ))
+                })
+                .await
+                {
+                    Ok(inner) => inner,
+                    Err(e) => Err(format!("blocking task failed: {e}")),
+                },
+                None => Err("lvguo core is not initialised".to_string()),
+            };
+            match outcome {
                 Ok(page) => {
                     let items: Vec<Value> = page
                         .items
                         .iter()
                         .map(|d| {
                             json!({
-                                "id": d.comment_id,
+                                "id": d.id,
                                 "text": d.text,
                                 "offset_ms": d.offset_ms,
-                                "digg_count": d.digg_count
+                                "digg_count": d.likes
                             })
                         })
                         .collect();
@@ -335,18 +361,18 @@ async fn main() {
                         "task": "danmaku",
                         "items": items,
                         "has_more": page.has_more,
-                        "cursor": page.next_cursor
+                        "cursor": page.cursor
                     });
                     let _ = writeln!(out, "{payload}");
                 }
                 Err(e) => {
-                    let _ = writeln!(out, "{}", json!({"ok": false, "error": format!("{e:?}")}));
+                    let _ = writeln!(out, "{}", json!({"ok": false, "error": format!("danmaku: {e}")}));
                 }
             }
             let _ = out.flush();
             continue;
         }
-
+        // Generic signed passthrough for the reading domain (history, progress,
         // Generic signed passthrough for the reading domain (history, progress,
         // favorites, follows). The Go host keeps the flow and payloads; only
         // signing/transport live here, so a signature generation change is a
@@ -408,68 +434,61 @@ async fn main() {
                 let _ = out.flush();
                 continue;
             }
-            let list = hongguo_api::detail::fetch_episode_list(
-                &series_id,
-                hongguo_api::params::DetailRequestPolicy::default(),
-                &call_env,
-            ).await;
-            let meta = hongguo_api::detail::fetch_series_meta(&series_id, false, &call_env).await.ok();
-            match list {
-                Ok(list) => {
-                    let episodes: Vec<Value> = list
+            let ck = cookie.to_string();
+            let sid = series_id.clone();
+            let outcome = match lvguo.clone() {
+                Some(core) => match tokio::task::spawn_blocking(move || {
+                    core.rt.block_on(core.content.detail(&ck, &sid))
+                })
+                .await
+                {
+                    Ok(inner) => inner,
+                    Err(e) => Err(format!("blocking task failed: {e}")),
+                },
+                None => Err("lvguo core is not initialised".to_string()),
+            };
+            match outcome {
+                Ok(detail) => {
+                    let episodes: Vec<Value> = detail
                         .episodes
                         .iter()
                         .map(|episode| {
                             json!({
-                                "index": episode.vid_index,
+                                "index": episode.index,
                                 "vid": episode.vid,
                                 "duration": episode.duration
                             })
                         })
                         .collect();
-                    let resolved = if list.series_id.is_empty() { series_id.clone() } else { list.series_id.clone() };
-                    let mut payload = json!({
+                    let resolved = if detail.id.is_empty() { series_id.clone() } else { detail.id.clone() };
+                    let actors: Vec<Value> = detail
+                        .actors
+                        .iter()
+                        .map(|name| json!({"id": "", "name": name, "avatar": ""}))
+                        .collect();
+                    let payload = json!({
                         "ok": true,
                         "task": "detail",
                         "series_id": resolved,
-                        "title": list.title,
-                        "cover": list.cover,
-                        "content_type": list.content_type,
-                        "follow_count": list.followed_cnt,
+                        "title": detail.title,
+                        "cover": detail.cover,
+                        "content_type": 1004,
+                        "follow_count": 0,
                         "episode_count": episodes.len(),
-                        "episodes": episodes
+                        "episodes": episodes,
+                        "intro": detail.intro,
+                        "tags": if detail.tag.is_empty() { Vec::<String>::new() } else { detail.tag.split(',').map(|t| t.trim().to_string()).collect() },
+                        "play_count": detail.plays,
+                        "hot_score": detail.heat,
+                        "update_frequency": "",
+                        "series_status": "",
+                        "episode_total_count": detail.count,
+                        "actors": actors
                     });
-                    if let Some(meta) = meta {
-                        if !meta.title.is_empty() {
-                            payload["title"] = json!(meta.title);
-                        }
-                        if payload["cover"].as_str().unwrap_or("").is_empty() && !meta.cover.is_empty() {
-                            payload["cover"] = json!(meta.cover);
-                        }
-                        payload["intro"] = json!(meta.intro);
-                        payload["tags"] = json!(meta.tags);
-                        payload["play_count"] = json!(meta.play_cnt);
-                        payload["hot_score"] = json!(meta.hot_score);
-                        payload["update_frequency"] = json!(meta.update_frequency);
-                        payload["series_status"] = json!(meta.series_status);
-                        payload["episode_total_count"] = json!(meta.episode_total_cnt);
-                        let actors: Vec<Value> = meta
-                            .creators
-                            .iter()
-                            .map(|creator| {
-                                json!({
-                                    "id": creator.user_id,
-                                    "name": creator.name,
-                                    "avatar": creator.avatar
-                                })
-                            })
-                            .collect();
-                        payload["actors"] = json!(actors);
-                    }
                     let _ = writeln!(out, "{payload}");
                 }
                 Err(e) => {
-                    let _ = writeln!(out, "{}", json!({"ok": false, "error": format!("{e:?}")}));
+                    let _ = writeln!(out, "{}", json!({"ok": false, "error": format!("detail: {e}")}));
                 }
             }
             let _ = out.flush();
