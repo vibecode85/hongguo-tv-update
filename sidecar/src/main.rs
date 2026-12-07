@@ -433,7 +433,6 @@ async fn main() {
             .get("content_type")
             .and_then(Value::as_u64)
             .unwrap_or(1004) as i64;
-        let _ = content_type;
         // Play is resolved by lvguo-core: its single-episode v5 request carries
         // the X-Argus/X-Ladon signature the source now requires, and its raw
         // response (video_list + encrypt_info.spade_a) is exactly what the Go
@@ -448,6 +447,16 @@ async fn main() {
                     let mut errors: Vec<String> = Vec::new();
                     let attempts: Vec<(&'static str, Result<Value, String>)> = vec![
                         ("single", core.rt.block_on(core.content.play_single(&vid))),
+                        // UGC/creator-album uploads need the video content type
+                        // (1001); lvguo's play_single does not send it and the
+                        // source answers 101000.
+                        ("typed", core.rt.block_on(core.content.raw_signed(
+                            "",
+                            "/novel/player/video_model/v1/",
+                            "POST",
+                            &[],
+                            Some(&json!({"video_id": vid, "content_type": content_type})),
+                        ))),
                         ("videotab", core.rt.block_on(core.content.play_video_tab(&vid))),
                         ("dynamic", core.rt.block_on(core.content.play_multi_model(&vid, "player"))),
                         ("legacy", core.rt.block_on(core.content.play_multi_model(&vid, ""))),
