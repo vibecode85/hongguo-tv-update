@@ -439,11 +439,31 @@ async fn main() {
         // response (video_list + encrypt_info.spade_a) is exactly what the Go
         // core's own parser expects. The sidecar therefore returns the same
         // "model" JSON it always did.
+        // 合集（album）里的视频会被单集线路拒绝（业务码 101000）；依次试
+        // 单集 / 视频 tab / 动态 / 旧线路，返回第一个能解析出模型的原始响应。
         let outcome = match lvguo.clone() {
             Some(core) => {
                 let vid = vid.clone();
                 match tokio::task::spawn_blocking(move || {
-                    core.rt.block_on(core.content.play_single(&vid))
+                    let mut errors: Vec<String> = Vec::new();
+                    let attempts: Vec<(&'static str, Result<Value, String>)> = vec![
+                        ("single", core.rt.block_on(core.content.play_single(&vid))),
+                        ("videotab", core.rt.block_on(core.content.play_video_tab(&vid))),
+                        ("dynamic", core.rt.block_on(core.content.play_multi_model(&vid, "player"))),
+                        ("legacy", core.rt.block_on(core.content.play_multi_model(&vid, ""))),
+                    ];
+                    for (route, result) in attempts {
+                        match result {
+                            Ok(raw) => {
+                                if lvguo_video_model(&raw, &vid).is_some() {
+                                    return Ok((route, raw));
+                                }
+                                errors.push(format!("{route}: model empty"));
+                            }
+                            Err(e) => errors.push(format!("{route}: {e}")),
+                        }
+                    }
+                    Err(errors.join("; "))
                 })
                 .await
                 {
@@ -454,9 +474,9 @@ async fn main() {
             None => Err("lvguo core is not initialised".to_string()),
         };
         match outcome {
-            Ok(raw) => match lvguo_video_model(&raw, &vid) {
+            Ok((route, raw)) => match lvguo_video_model(&raw, &vid) {
                 Some(model) => {
-                    let payload = json!({"ok": true, "model": model.to_string()});
+                    let payload = json!({"ok": true, "route": route, "model": model.to_string()});
                     let _ = writeln!(out, "{payload}");
                 }
                 None => {

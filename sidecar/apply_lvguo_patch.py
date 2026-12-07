@@ -20,6 +20,21 @@ if before in s:
 else:
     print("lvguo play_single already public (or moved)")
 
+# Album (合集) videos are rejected by the single-episode route (business code
+# 101000); the video-tab / multi-model routes accept them. Expose them so the
+# sidecar can fall back instead of giving up on the first route.
+for before, after in [
+    ("    async fn play_video_tab(&self, vid: &str) -> Result<Value, String> {",
+     "    pub async fn play_video_tab(&self, vid: &str) -> Result<Value, String> {"),
+    ("    async fn play_multi_model(&self, vid: &str, dr_scene: &str) -> Result<Value, String> {",
+     "    pub async fn play_multi_model(&self, vid: &str, dr_scene: &str) -> Result<Value, String> {"),
+]:
+    if before in s:
+        s = s.replace(before, after, 1)
+        print("patched", before.strip().split("(")[0])
+    else:
+        print("already public:", before.strip().split("(")[0])
+
 # Adapter for the sidecar's `reading` passthrough: the Go core owns the paths and
 # payloads (history/progress/bookshelf/ugc state/detail preload), lvguo owns the
 # device profile and the X-Argus/X-Ladon signature. Expose one generic signed
