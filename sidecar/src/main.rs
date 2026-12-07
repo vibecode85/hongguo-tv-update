@@ -455,7 +455,22 @@ async fn main() {
                             "/novel/player/video_model/v1/",
                             "POST",
                             &[],
-                            Some(&json!({"video_id": vid, "content_type": content_type})),
+                            Some(&json!({
+                                "video_id": vid,
+                                "content_type": content_type,
+                                "biz_param": {
+                                    "video_platform": 1024,
+                                    "need_all_video_definition": true,
+                                    "use_os_player": false,
+                                    "video_id_type": 1,
+                                    "from_video_id": "",
+                                    "device_level": 3,
+                                    "source": 4,
+                                    "need_mp4_align": false,
+                                    "detail_page_version": 0,
+                                    "use_server_dns": false
+                                }
+                            })),
                         ))),
                         ("videotab", core.rt.block_on(core.content.play_video_tab(&vid))),
                         ("dynamic", core.rt.block_on(core.content.play_multi_model(&vid, "player"))),
