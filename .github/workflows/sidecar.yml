@@ -5,11 +5,11 @@ on:
   workflow_dispatch:
     inputs:
       force:
-        description: "Rebuild even when the signing generation is unchanged"
+        description: "Rebuild even when generation is unchanged (current pin; no auto-bump)"
         type: boolean
         default: false
       lvguo_ref_sha:
-        description: "lvguo-core commit to try (blank = the pinned LVGUO_REF_SHA)"
+        description: "lvguo-core commit to try (blank = auto: bump only on signing/account changes)"
         type: string
         default: ""
       dry_run:
@@ -23,40 +23,61 @@ on:
       - ".github/workflows/sidecar.yml"
 permissions:
   contents: write
+  issues: write
 concurrency:
   group: sidecar
   cancel-in-progress: false
 jobs:
   build:
     runs-on: ubuntu-latest
-    env:
-      # lvguo-core (GPL-3.0) carries the working X-Argus/X-Ladon play signing.
-      # Pinned too: bump it only when the source starts rejecting our requests
-      # (empty video_model) and a newer upstream release has adapted, or when a
-      # feature we rely on changed. upstream-check.yml reports when main moves.
-      LVGUO_REF_SHA: 98e13a601012d70a87ef0aaf409e4c25f727148d
     steps:
       - uses: actions/checkout@v4
 
-      # The sidecar exists to carry the *signing generation* and the account
-      # protocol of the official client. Upstream's desktop UI releases do not
-      # change either, so rebuild only when the generation actually moves: the
-      # upstream signer / metasec / login / register material, or our own
-      # sidecar source. Unrelated api work (library, player, danmaku…) is ignored.
-      - name: Detect signing-generation change
+      # 一个 workflow 同时负责“检测上游 + 编译 + 发布”。上游 main 上只有签名/
+      # 账号/设备档案相关路径变化时才会自动 bump pin；其他功能改动不重编。
+      # pin 存在 sidecar/upstream.txt 第二列（发布时自动更新），不要改旧环境变量。
+      - name: Resolve pin and signing generation
         id: up
         env:
           GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          FORCE_INPUT: ${{ inputs.force }}
+          REQUESTED_SHA: ${{ inputs.lvguo_ref_sha }}
         run: |
           set -e
-          python3 - <<'PY' > generation.txt
+          PIN=$(cut -d' ' -f2 sidecar/upstream.txt 2>/dev/null | head -1 || true)
+          [ -n "$PIN" ] || { echo "sidecar/upstream.txt has no pin" >&2; exit 1; }
+          MAIN=$(git ls-remote https://github.com/Amor5207/lvguo-core refs/heads/main | awk 'NR==1{print $1}')
+          TARGET="$PIN"
+          REASON="pin unchanged"
+          if [ -n "$REQUESTED_SHA" ]; then
+            TARGET="$REQUESTED_SHA"
+            REASON="workflow_dispatch input"
+          elif [ "$EVENT_NAME" = "schedule" ] || { [ "$EVENT_NAME" = "workflow_dispatch" ] && [ "$FORCE_INPUT" != "true" ]; }; then
+            if [ -n "$MAIN" ] && [ "$MAIN" != "$PIN" ]; then
+              rm -rf /tmp/lvguo-check
+              git init -q /tmp/lvguo-check
+              git -C /tmp/lvguo-check remote add origin https://github.com/Amor5207/lvguo-core
+              git -C /tmp/lvguo-check fetch -q --depth 1 origin "$PIN"
+              git -C /tmp/lvguo-check fetch -q --depth 1 origin "$MAIN"
+              CHANGED=$(git -C /tmp/lvguo-check diff --name-only "$PIN" "$MAIN" || true)
+              if printf '%s\n' "$CHANGED" | grep -Eq '^(core/src/sign/|core/src/config\.rs$|core/src/secret\.rs$|core/src/upstream/(device|auth|account)\.rs$)'; then
+                TARGET="$MAIN"
+                REASON="upstream signing/account files changed"
+              else
+                REASON="upstream moved ($MAIN) but no signing/account files changed"
+              fi
+            fi
+          fi
+          echo "pin=$PIN target=$TARGET reason=$REASON" | tee -a "$GITHUB_STEP_SUMMARY"
+          TARGET_SHA="$TARGET" python3 - <<'PY' > generation.txt
           import hashlib, json, os, pathlib
 
           # Only lvguo-core is pinned: it carries the signing and the read-only
           # client (detail/episodes/danmaku/comments/replies). Its pin plus our
           # own sidecar source is the whole dependency surface, so unrelated
           # upstream work can never break the schedule any more.
-          payload = {"lvguo": os.environ["LVGUO_REF_SHA"], "local": []}
+          payload = {"lvguo": os.environ["TARGET_SHA"], "local": []}
           for pattern in (
               "sidecar/src/**/*.rs",
               "sidecar/Cargo.toml",
@@ -72,7 +93,7 @@ jobs:
           SHA=$(cut -d' ' -f2 generation.txt)
           OLD=$(cut -d' ' -f1 sidecar/upstream.txt 2>/dev/null || true)
           echo "generation=$GEN upstream=$SHA" | tee -a "$GITHUB_STEP_SUMMARY"
-          if [ "$GEN" = "$OLD" ] && [ "${{ inputs.force }}" != "true" ]; then
+          if [ "$GEN" = "$OLD" ] && [ "$FORCE_INPUT" != "true" ]; then
             echo "signing generation unchanged ($GEN); skipping rebuild" | tee -a "$GITHUB_STEP_SUMMARY"
             echo "changed=false" >> "$GITHUB_OUTPUT"
           else
@@ -81,25 +102,27 @@ jobs:
           fi
           echo "gen=$GEN" >> "$GITHUB_OUTPUT"
           echo "sha=$SHA" >> "$GITHUB_OUTPUT"
+          echo "pin=$PIN" >> "$GITHUB_OUTPUT"
+          echo "reason=$REASON" >> "$GITHUB_OUTPUT"
 
       - name: Build sidecar
         if: steps.up.outputs.changed == 'true'
         env:
-          LVGUO_REF_SHA_INPUT: ${{ inputs.lvguo_ref_sha }}
+          LVGUO_REF_SHA_INPUT: ${{ steps.up.outputs.sha }}
         run: |
           set -e
           rustup target add aarch64-linux-android armv7-linux-androideabi
           yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;27.2.12479018" >/dev/null
           rm -rf sidecar/extern && mkdir -p sidecar/extern
           # lvguo-core (GPL-3.0) is the only dependency: signing + the read-only
-          # client. Pinned, and the generation hash only covers this pin and our
-          # own source.
+          # client. The generation hash covers the resolved pin (which may be a
+          # freshly auto-bumped upstream commit) and our own source.
           # Fetch the pinned commit itself: a --depth 1 clone only has the branch
           # tip, so it fails with "unable to read tree" as soon as upstream moves
           # (2026-12-04, schedule run 47265575022).
           git init -q sidecar/extern/lvguo-core
           git -C sidecar/extern/lvguo-core remote add origin https://github.com/Amor5207/lvguo-core
-          git -C sidecar/extern/lvguo-core fetch -q --depth 1 origin "${LVGUO_REF_SHA_INPUT:-$LVGUO_REF_SHA}"
+          git -C sidecar/extern/lvguo-core fetch -q --depth 1 origin "${LVGUO_REF_SHA_INPUT:?missing resolved lvguo pin}"
           git -C sidecar/extern/lvguo-core checkout -q FETCH_HEAD
           python3 sidecar/apply_lvguo_patch.py
           export NDK="$ANDROID_HOME/ndk/27.2.12479018"
@@ -142,10 +165,11 @@ jobs:
           open("sidecar.json", "w").write(json.dumps(data) + "\n")
           PY
           echo "${{ steps.up.outputs.gen }} ${{ steps.up.outputs.sha }}" > sidecar/upstream.txt
+          echo "${{ steps.up.outputs.gen }} ${{ steps.up.outputs.sha }}" > generation.txt
           git config user.name "sidecar-bot"
           git config user.email "sidecar-bot@users.noreply.github.com"
-          git add sidecar.json sidecar/upstream.txt
-          git commit -m "sidecar: auto build $V (generation ${{ steps.up.outputs.gen }})" || true
+          git add sidecar.json sidecar/upstream.txt generation.txt
+          git commit -m "sidecar: auto build $V (generation ${{ steps.up.outputs.gen }}, pin ${{ steps.up.outputs.sha }})" || true
           git push
 
       # Old builds are never downloaded again: sidecar.json always points at the
@@ -170,3 +194,22 @@ jobs:
             [ "$tag" = "$KEEP" ] && continue
             gh api -X DELETE "repos/$GITHUB_REPOSITORY/git/refs/tags/$tag" >/dev/null 2>&1 || true
           done
+
+      # 自动 bump 后编译/发布失败时留一个 issue，避免每天静默重试。
+      - name: Report build failure
+        if: failure() && steps.up.outputs.changed == 'true' && inputs.dry_run != true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -e
+          SHA="${{ steps.up.outputs.sha }}"
+          TITLE="sidecar: build failed for upstream ${SHA:0:12}"
+          BODY=$(printf 'Auto build for lvguo-core `%s` failed (pin in sidecar/upstream.txt is still `%s`).\n\nRun: %s/%s/actions/runs/%s\n' \
+            "$SHA" "${{ steps.up.outputs.pin }}" "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID")
+          EXISTING=$(gh issue list --repo "$GITHUB_REPOSITORY" --state open \
+            --search "$TITLE in:title" --json number --jq '.[0].number // empty')
+          if [ -n "$EXISTING" ]; then
+            gh issue comment "$EXISTING" --repo "$GITHUB_REPOSITORY" --body "$BODY"
+          else
+            gh issue create --repo "$GITHUB_REPOSITORY" --title "$TITLE" --body "$BODY"
+          fi
